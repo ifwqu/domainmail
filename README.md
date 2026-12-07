@@ -6,7 +6,7 @@
 只需要 **Node.js 22.5+**，用内置的 `node:sqlite` 和 `node:crypto`，**不需要 npm install**。
 
 ```
-20 个源文件 · 5788 行后端 · 53 个 REST 接口 · 113 项端到端测试
+22 个源文件 · 5528 行后端 · 56 个 REST 接口 · 113 项端到端测试
 ```
 
 ---
@@ -60,7 +60,8 @@ FETCH  STORE  SEARCH  COPY  MOVE  EXPUNGE  APPEND  IDLE  CLOSE  ID  NAMESPACE
 
 ### Webmail
 
-- 收发信、HTML 沙箱渲染、附件上传下载、下载原文 `.eml`
+- 收发信、附件上传下载、下载原文 `.eml`
+- HTML 正文跑在 `<iframe sandbox>` 里（无 `allow-scripts`），邮件自带 CSS/JS 不外溢；外链图片默认拦截，点「显示图片」才放行
 - 文件夹：收件箱 / 星标 / 已发送 / 草稿箱 / 归档 / 垃圾邮件 / 回收站
 - 筛选：全部 / 未读 / 星标 / 有附件
 - 搜索、分页、批量选择、移动、删除、清空文件夹
@@ -210,7 +211,7 @@ node src/dnscheck.js
 | 587 | SMTP 提交 | 是 |
 | 143 | IMAP + STARTTLS | 是 |
 | 993 | IMAPS 隐式 TLS | 可选 |
-| 8080 | Webmail / 管理后台 | 建议挂 Nginx + HTTPS |
+| 8080 | Webmail / 管理后台 | 建议挂 Nginx + HTTPS，并把 `http.host` 改成 `127.0.0.1` 只监听本机 |
 
 ---
 
@@ -517,12 +518,34 @@ RESULT: 113 passed, 0 failed
 
 ---
 
+## 安全硬化
+
+默认已内置，无需额外配置：
+
+| 项 | 说明 |
+|---|---|
+| CSP | `default-src 'self'` + `object-src 'none'` + `frame-ancestors 'none'`，另带 `X-Content-Type-Options` / `X-Frame-Options: DENY` / `Referrer-Policy: no-referrer` / `Permissions-Policy` |
+| 邮件正文隔离 | 正文在 `sandbox="allow-same-origin allow-popups"` 的 iframe 内渲染，`referrerpolicy="no-referrer"`，邮件里的 `<style>` / `<script>` 影响不到主界面 |
+| 登录限速 | 同一 IP 或同一账号 15 分钟内失败 5 次锁 15 分钟，返回 429；重启进程即清空 |
+| 会话吊销 | `users.token_version` 随改密自增，改密后所有浏览器旧 cookie 立即 401，IMAP/SMTP 客户端不受影响 |
+| 手动解锁 | `POST /api/admin/login-unlock`，body `{email, ip}`，不传则清空全部计数 |
+
+相关配置（`config.json`，可省略走默认）：
+
+```json
+"http": {
+  "loginMaxFailures": 5,
+  "loginWindowSeconds": 900,
+  "loginLockSeconds": 900
+}
+```
+
 ## 安全建议
 
 - 首次登录后立即改管理员密码
 - 生产环境保持 `allowSelfRegister: false`
 - `outbound.allowPrivateRelay` 保持 `false`（防 SSRF 式内网投递）
-- Web 挂 Nginx + HTTPS 反代 8080，或只监听内网
+- Web 挂 Nginx + HTTPS 反代，并把 `http.host` 设为 `127.0.0.1`、防火墙不要放行 8080
 - 定期 `node src/dnscheck.js` 检查 DNS 健康度
 - 备份 `data/` 目录（数据库 + 邮件原文 + DKIM 私钥）
 - `config.json` 与 `data/` 已在 `.gitignore` 中，不要提交

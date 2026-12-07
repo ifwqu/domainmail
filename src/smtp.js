@@ -538,7 +538,7 @@ export class SmtpServer {
     const dkimCfg = this.dkim?.forDomain(senderDomain);
     if (dkimCfg) {
       try {
-        outRaw = Buffer.from(this.dkim.sign(raw, dkimCfg));
+        outRaw = Buffer.from(this.dkim.sign(raw, senderDomain));
       } catch (e) {
         log.warn('DKIM 签名失败', e.message);
       }

@@ -19,6 +19,8 @@ const state = {
   page: 1,
   pageSize: 30,
   refs: {},
+  pendingDns: null,
+  showRemoteImages: false, // 邮件外链图片默认拦截，避免追踪像素
 };
 
 // ---------- API ----------
@@ -35,6 +37,12 @@ async function api(path, opts = {}) {
     return res;
   }
   const data = await res.json();
+  if (res.status === 401 && state.user) {
+    // 会话已失效（改密码/被踢），回登录页
+    state.user = null;
+    state.selectedMsg = null;
+    renderAuth();
+  }
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
   return data;
 }
@@ -189,7 +197,7 @@ function icon(name, size = 16, cls = '') {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" class="${cls}" aria-hidden="true">${path}</svg>`;
 }
 
-const MAIL_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>';
+const MAIL_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" role="img" aria-label="域名邮箱"><rect width="48" height="48" rx="13" fill="#2563eb"/><path d="M0 13A13 13 0 0 1 13 0h22a13 13 0 0 1 13 13v4H0z" fill="#3b82f6"/><ellipse cx="24" cy="23.5" rx="14.5" ry="13.5" fill="#fff"/><ellipse cx="18.6" cy="20.5" rx="2" ry="2.5" fill="#1e293b"/><ellipse cx="29.4" cy="20.5" rx="2" ry="2.5" fill="#1e293b"/><circle cx="19.2" cy="19.7" r=".7" fill="#fff"/><circle cx="30" cy="19.7" r=".7" fill="#fff"/><ellipse cx="14.9" cy="25" rx="2.1" ry="1.2" fill="#fca5a5" opacity=".85"/><ellipse cx="33.1" cy="25" rx="2.1" ry="1.2" fill="#fca5a5" opacity=".85"/><path d="M21.4 25.4c1 1.2 4.2 1.2 5.2 0" fill="none" stroke="#1e293b" stroke-width="1.3" stroke-linecap="round"/><path d="M25.4 26.1c1.4 1.8 2.2 3.2 2.2 4.3a2.2 2.2 0 0 1-4.4 0c0-1.1.8-2.5 2.2-4.3z" fill="#7dd3fc" stroke="#0ea5e9" stroke-width=".9"/><ellipse cx="24.3" cy="30" rx=".55" ry=".9" fill="#e0f2fe"/></svg>';
 
 // 侧栏文件夹（对齐参考站顺序与文案）
 const FOLDERS = [
@@ -739,6 +747,8 @@ function renderList() {
 
 // ---------- 阅读 ----------
 async function openMessage(id) {
+  // 换一封邮件时重置“放行外部图片”的授权
+  if (state.selected !== id) state.showRemoteImages = false;
   state.selected = id;
   state.view = 'mail';
   state.refs.content.classList.add('reading');
@@ -859,8 +869,21 @@ function renderReader() {
   );
 
   const body = h('div', { class: 'reader-content' });
-  if (m.html) body.innerHTML = m.html;
-  else body.append(h('div', { style: 'white-space:pre-wrap', text: m.text || '' }));
+  if (m.html) {
+    // 外链图片被拦截时给出提示条
+    if (!state.showRemoteImages && /<img[^>]+src\s*=\s*["']?(https?:)?\/\//i.test(m.html)) {
+      body.append(h('div', { class: 'reader-imgbar' },
+        h('span', { text: '为保护隐私，外部图片已拦截。' }),
+        h('button', {
+          class: 'link-btn sm', type: 'button',
+          onClick: () => { state.showRemoteImages = true; renderReader(); },
+        }, '显示图片'),
+      ));
+    }
+    body.append(buildMailFrame(m));
+  } else {
+    body.append(h('div', { class: 'reader-text', text: m.text || '' }));
+  }
 
   const atts = m.attachments || [];
   if (atts.length) {
@@ -884,6 +907,83 @@ function renderReader() {
   );
 
   readPane.replaceChildren(toolbar, h('div', { class: 'reader-scroll' }, heading, body), actions);
+}
+
+
+// ---------- 邮件正文渲染（sandbox iframe）----------
+// 目的：把邮件 HTML 关进独立文档，邮件的 <script>/<style>/CSS 变量不会污染主界面，
+// 也无法访问 window.parent 的登录态与 API。
+// 处理内容：cid: 内嵌图片重写、外链图片默认拦截、链接新窗口打开、高度自适应。
+function buildMailFrame(m) {
+  const atts = m.attachments || [];
+  const byCid = new Map();
+  for (const a of atts) {
+    if (!a.contentId) continue;
+    const key = String(a.contentId).replace(/^<|>$/g, '').trim().toLowerCase();
+    byCid.set(key, a.id);
+  }
+
+  const frame = h('iframe', {
+    class: 'reader-frame',
+    sandbox: 'allow-same-origin allow-popups allow-popups-to-escape-sandbox',
+    referrerpolicy: 'no-referrer',
+    title: '邮件正文',
+  });
+
+  let html = m.html || '';
+  // 1) cid: 内嵌图片 -> /api/attachments/:id
+  html = html.replace(/(<img[^>]+src\s*=\s*["']?)cid:([^"'\s>]+)/gi, (full, pre, cid) => {
+    const id = byCid.get(decodeURIComponent(cid).replace(/^<|>$/g, '').toLowerCase());
+    return id ? `${pre}/api/attachments/${id}` : full;
+  });
+  // 2) 外链图片默认拦截，避免追踪像素（点了“显示图片”再放行）
+  if (!state.showRemoteImages) {
+    html = html.replace(/(<img\b[^>]*?)\ssrc\s*=\s*(["'])(?:https?:)?\/\/[^"']*\2/gi, '$1 data-blocked-src=""');
+    html = html.replace(/(<img\b[^>]*?)\ssrc\s*=\s*(?:https?:)?\/\/[^\s>]+/gi, '$1 data-blocked-src=""');
+  }
+
+  const dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+  const doc = `<!DOCTYPE html><html><head><meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
+<style>
+  html,body{margin:0;padding:0;background:transparent;}
+  body{padding:26px;color:${dark ? '#dfe3ea' : '#334155'};font-size:16px;line-height:1.8;
+       font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+       word-break:break-word;overflow-x:auto;}
+  img{max-width:100%;height:auto;}
+  a{color:#2563eb;}
+  pre{overflow-x:auto;padding:12px;border-radius:8px;background:${dark ? '#1a1e29' : '#f8fafc'};font-size:13px;}
+  blockquote{margin:0 0 16px;padding:12px 16px;border-left:3px solid ${dark ? '#2a3040' : '#e2e8f0'};color:#64748b;}
+  table{max-width:100%;}
+  [data-blocked-src]{display:none;}
+</style></head><body>${html}</body></html>`;
+
+  frame.addEventListener('load', () => {
+    try {
+      const d = frame.contentDocument;
+      if (!d) return;
+      // 高度自适应
+      const resize = () => {
+        const hgt = Math.max(d.body?.scrollHeight || 0, d.documentElement?.scrollHeight || 0);
+        if (hgt) frame.style.height = hgt + 'px';
+      };
+      resize();
+      setTimeout(resize, 120);
+      setTimeout(resize, 600);
+      // 外链一律新窗口打开，别把主界面导航走
+      d.addEventListener('click', (e) => {
+        const a = e.target.closest && e.target.closest('a[href]');
+        if (!a) return;
+        const href = a.getAttribute('href') || '';
+        if (/^https?:/i.test(href)) {
+          e.preventDefault();
+          window.open(href, '_blank', 'noopener,noreferrer');
+        }
+      });
+    } catch {}
+  });
+  frame.srcdoc = doc;
+  return frame;
 }
 
 // ---------- 写信 ----------
@@ -1265,58 +1365,252 @@ async function renderAdmin(toolbar, page) {
       body.append(h('div', { class: 'empty' }, h('span', { text: e.message })));
       return;
     }
+
+    const dnsCard = h('div', {});
+    const showDns = (title, records) => {
+      const recs = (records || []).filter(Boolean);
+      const txt = recs.map((z) => z.type + '\t' + z.name + '\t' + z.value).join('\n');
+      const ta = h('textarea', { class: 'input', rows: '14' });
+      ta.value = txt;
+      dnsCard.replaceChildren(
+        h('div', { class: 'card' },
+          h('h3', {}, title),
+          h('p', { class: 'hint', text: '把下列记录添加到域名 DNS 服务商；DKIM 值很长，请整行复制' }),
+          ta,
+          h('div', { style: 'margin-top:8px' }, copyBtn(() => txt, { title: '复制全部 DNS 记录', cls: 'btn sm' })),
+        ),
+      );
+      dnsCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    };
+
+    const refresh = async () => { await renderAdmin(toolbar, page); };
+
+    const loadDns = async (id, name) => {
+      const r = await api('/api/admin/domains/' + id + '/dns');
+      showDns(name + ' DNS 记录', [...(r.records || []), r.dkim]);
+    };
+
     const rows = (d.domains || []).map((x) => h('tr', {},
       h('td', { class: 'mono', text: x.name }),
-      h('td', {}, h('span', { class: `pill ${x.active ? 'green' : 'gray'}`, text: x.active ? '启用' : '停用' })),
-      h('td', { text: x.catch_all ? '是' : '否' }),
+      h('td', {}, h('span', { class: 'pill ' + (x.active ? 'green' : 'gray'), text: x.active ? '启用' : '停用' })),
+      h('td', { text: x.catch_all || '—' }),
       h('td', { text: x.dkim_enabled ? '已签名' : '未签名' }),
       h('td', { class: 'act' },
         h('button', {
           class: 'link-btn sm', type: 'button', text: 'DNS',
+          onClick: async () => { try { await loadDns(x.id, x.name); } catch (e) { toast(e.message); } },
+        }),
+        h('button', {
+          class: 'link-btn sm', type: 'button', text: x.active ? '停用' : '启用',
           onClick: async () => {
-            const r = await api(`/api/admin/domains/${x.id}/dns`);
-            const txt = (r.records || []).map((z) => `${z.type}\t${z.name}\t${z.value}`).join('\n');
-            const ta = h('textarea', { class: 'input', rows: '12' });
-            ta.value = txt;
-            body.prepend(h('div', { class: 'card' }, h('h3', {}, `${x.name} DNS 记录`), ta));
+            try {
+              await api('/api/admin/domains/' + x.id, { method: 'PUT', body: { active: x.active ? 0 : 1 } });
+              toast(x.active ? '已停用' : '已启用');
+              await refresh();
+            } catch (e) { toast(e.message); }
+          },
+        }),
+        h('button', {
+          class: 'link-btn sm', type: 'button', text: 'DKIM轮换',
+          onClick: async () => {
+            try {
+              await api('/api/admin/domains/' + x.id + '/dkim/rotate', { method: 'POST' });
+              toast('DKIM 密钥已轮换，请更新 DNS TXT');
+              state.pendingDns = { id: x.id, name: x.name };
+              await refresh();
+            } catch (e) { toast(e.message); }
+          },
+        }),
+        h('button', {
+          class: 'link-btn sm', type: 'button', text: '删除',
+          onClick: async () => {
+            if (!confirm('确定删除域名 ' + x.name + '？')) return;
+            try {
+              await api('/api/admin/domains/' + x.id, { method: 'DELETE' });
+              toast('已删除');
+              await refresh();
+            } catch (e) { toast(e.message); }
           },
         }),
       ),
     ));
-    body.append(h('div', { class: 'card' },
-      h('h3', {}, '域名列表'),
-      h('table', { class: 'tbl' },
-        h('thead', {}, h('tr', {},
-          h('th', { text: '域名' }), h('th', { text: '状态' }), h('th', { text: '全收' }),
-          h('th', { text: 'DKIM' }), h('th', { text: '操作' }))),
-        h('tbody', {}, ...rows),
+
+    const nameInput = h('input', { class: 'input', placeholder: '例如 example.com' });
+    const catchInput = h('input', { class: 'input', placeholder: '可选：全收地址 postmaster@example.com' });
+    const addBtn = h('button', { class: 'btn sm primary', type: 'button' }, '添加域名');
+    addBtn.addEventListener('click', async () => {
+      const name = nameInput.value.trim().toLowerCase();
+      if (!name) return toast('请输入域名');
+      addBtn.disabled = true;
+      try {
+        const r = await api('/api/admin/domains', { method: 'POST', body: { name, catchAll: catchInput.value.trim() } });
+        toast('已添加 ' + ((r.domain && r.domain.name) || name));
+        nameInput.value = '';
+        catchInput.value = '';
+        state.pendingDns = { id: r.domain.id, name: r.domain.name };
+        await refresh();
+      } catch (e) {
+        toast(e.message);
+      } finally {
+        addBtn.disabled = false;
+      }
+    });
+
+    body.append(
+      h('div', { class: 'card' },
+        h('h3', {}, '添加域名'),
+        h('p', { class: 'hint', text: '填写域名后系统自动生成 DKIM 密钥，并给出需要添加到 DNS 服务商的记录' }),
+        h('div', { class: 'field-row' },
+          h('label', { text: '域名' }),
+          h('div', { class: 'grow' }, nameInput)),
+        h('div', { class: 'field-row' },
+          h('label', { text: '全收' }),
+          h('div', { class: 'grow' }, catchInput)),
+        h('div', { class: 'field-row' },
+          h('label', {}),
+          h('div', { class: 'grow' }, addBtn)),
       ),
-    ));
+      h('div', { class: 'card' },
+        h('h3', {}, '域名列表'),
+        h('table', { class: 'tbl' },
+          h('thead', {}, h('tr', {},
+            h('th', { text: '域名' }), h('th', { text: '状态' }), h('th', { text: '全收' }),
+            h('th', { text: 'DKIM' }), h('th', { text: '操作' }))),
+          h('tbody', {}, ...rows),
+        ),
+      ),
+      dnsCard,
+    );
+
+    if (state.pendingDns) {
+      const p = state.pendingDns;
+      state.pendingDns = null;
+      try { await loadDns(p.id, p.name); } catch (e) { toast(e.message); }
+    }
     return;
   }
 
   if (tab === 'users') {
     let u;
+    let doms = [];
     try { u = await api('/api/admin/users'); } catch (e) {
       body.append(h('div', { class: 'empty' }, h('span', { text: e.message })));
       return;
     }
+    try { const dd = await api('/api/admin/domains'); doms = dd.domains || []; } catch {}
+
+    const refresh = async () => { await renderAdmin(toolbar, page); };
+
     const rows = (u.users || []).map((x) => h('tr', {},
       h('td', { class: 'mono', text: x.email }),
       h('td', { text: x.displayName || '' }),
       h('td', {}, h('span', { class: `pill ${x.isAdmin ? '' : 'gray'}`, text: x.isAdmin ? '管理员' : '用户' })),
       h('td', { text: `${x.quotaMb} MB` }),
       h('td', { text: x.createdAt ? new Date(x.createdAt).toLocaleDateString() : '' }),
-    ));
-    body.append(h('div', { class: 'card' },
-      h('h3', {}, '账号列表'),
-      h('table', { class: 'tbl' },
-        h('thead', {}, h('tr', {},
-          h('th', { text: '邮箱' }), h('th', { text: '显示名' }), h('th', { text: '角色' }),
-          h('th', { text: '配额' }), h('th', { text: '创建' }))),
-        h('tbody', {}, ...rows),
+      h('td', { class: 'act' },
+        h('button', {
+          class: 'link-btn sm', type: 'button', text: '改密',
+          onClick: async () => {
+            const p = prompt('为 ' + x.email + ' 设置新密码（至少 6 位）');
+            if (!p) return;
+            try {
+              await api('/api/admin/users/' + x.id + '/password', { method: 'POST', body: { password: p } });
+              toast('密码已更新');
+            } catch (e) { toast(e.message); }
+          },
+        }),
+        h('button', {
+          class: 'link-btn sm', type: 'button', text: '删除',
+          onClick: async () => {
+            if (!confirm('确定删除账号 ' + x.email + '？该账号下的邮件会一并删除')) return;
+            try {
+              await api('/api/admin/users/' + x.id, { method: 'DELETE' });
+              toast('已删除');
+              await refresh();
+            } catch (e) { toast(e.message); }
+          },
+        }),
       ),
     ));
+
+    const localInput = h('input', { class: 'input', placeholder: '例如 postmaster' });
+    const domSel = h('select', { class: 'input', style: 'max-width:220px' },
+      ...(doms.length ? doms.map((d) => h('option', { value: d.name, text: d.name })) : [h('option', { value: '', text: '（暂无域名，请先添加）' })]),
+    );
+    const passInput = h('input', { class: 'input', type: 'password', placeholder: '至少 6 位' });
+    const nameInput = h('input', { class: 'input', placeholder: '可选：显示名称' });
+    const quotaInput = h('input', { class: 'input', type: 'number', value: '1024', style: 'max-width:140px' });
+    const adminSel = h('select', { class: 'input', style: 'max-width:120px' },
+      h('option', { value: '0', text: '普通用户' }),
+      h('option', { value: '1', text: '管理员' }),
+    );
+    const addBtn = h('button', { class: 'btn sm primary', type: 'button' }, '创建账号');
+    addBtn.addEventListener('click', async () => {
+      const local = localInput.value.trim();
+      const dom = domSel.value;
+      if (!local || !dom) return toast('请填写用户名并选择域名');
+      const email = local + '@' + dom;
+      const password = passInput.value;
+      if (!password || password.length < 6) return toast('密码至少 6 位');
+      addBtn.disabled = true;
+      try {
+        await api('/api/admin/users', {
+          method: 'POST',
+          body: {
+            email, password,
+            displayName: nameInput.value.trim(),
+            isAdmin: adminSel.value === '1' ? 1 : 0,
+            quotaMb: Number(quotaInput.value) || 0,
+          },
+        });
+        toast('已创建 ' + email);
+        await refresh();
+      } catch (e) {
+        toast(e.message);
+      } finally {
+        addBtn.disabled = false;
+      }
+    });
+
+    body.append(
+      h('div', { class: 'card' },
+        h('h3', {}, '创建账号'),
+        h('p', { class: 'hint', text: '邮箱地址 = 用户名 + @域名；域名需先在「域名」页添加' }),
+        h('div', { class: 'field-row' },
+          h('label', { text: '用户名' }),
+          h('div', { class: 'grow', style: 'display:flex;gap:8px' }, localInput, domSel),
+        ),
+        h('div', { class: 'field-row' },
+          h('label', { text: '密码' }),
+          h('div', { class: 'grow' }, passInput),
+        ),
+        h('div', { class: 'field-row' },
+          h('label', { text: '显示名' }),
+          h('div', { class: 'grow' }, nameInput),
+        ),
+        h('div', { class: 'field-row' },
+          h('label', { text: '角色' }),
+          h('div', { class: 'grow' }, adminSel),
+        ),
+        h('div', { class: 'field-row' },
+          h('label', { text: '配额(MB)' }),
+          h('div', { class: 'grow' }, quotaInput),
+        ),
+        h('div', { class: 'field-row' },
+          h('label', {}),
+          h('div', { class: 'grow' }, addBtn),
+        ),
+      ),
+      h('div', { class: 'card' },
+        h('h3', {}, '账号列表'),
+        h('table', { class: 'tbl' },
+          h('thead', {}, h('tr', {},
+            h('th', { text: '邮箱' }), h('th', { text: '显示名' }), h('th', { text: '角色' }),
+            h('th', { text: '配额' }), h('th', { text: '创建' }), h('th', { text: '操作' }))),
+          h('tbody', {}, ...rows),
+        ),
+      ),
+    );
     return;
   }
 
@@ -1419,5 +1713,36 @@ async function boot() {
   await loadMessages();
   renderReader();
 }
+
+// ---------- PWA：安装到主屏幕 ----------
+let deferredInstall = null;
+
+function mountInstallButton() {
+  if (document.querySelector('.pwa-install')) return;
+  const btn = h('button', { class: 'pwa-install', type: 'button', title: '安装「域名邮箱」到桌面' });
+  btn.innerHTML = `${icon('download', 16)}<span>安装 App</span>`;
+  btn.addEventListener('click', async () => {
+    if (!deferredInstall) return;
+    deferredInstall.prompt();
+    try {
+      const { outcome } = await deferredInstall.userChoice;
+      if (outcome === 'accepted') btn.remove();
+    } catch {}
+    deferredInstall = null;
+  });
+  document.body.append(btn);
+}
+
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  deferredInstall = e;
+  mountInstallButton();
+});
+
+window.addEventListener('appinstalled', () => {
+  deferredInstall = null;
+  const btn = document.querySelector('.pwa-install');
+  if (btn) btn.remove();
+});
 
 boot();
