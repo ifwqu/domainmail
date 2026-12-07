@@ -7,3 +7,10 @@ config.local.json
 *.eml
 backups/
 pre-restore-*.tar.gz
+
+# 本地临时环境与草稿脚本
+.tmp-test/
+.deploy-tools/
+t-test*.mjs
+*.pem
+!test/**/*.pem
