@@ -1,5 +1,5 @@
 // Service Worker：应用外壳缓存 + 接口永不缓存
-const VERSION = 'dm-v1-20261207a';
+const VERSION = 'dm-v1-20261207b';
 const SHELL = [
   '/',
   '/index.html',
