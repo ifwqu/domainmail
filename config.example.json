@@ -13,6 +13,9 @@
     "allowSelfRegister": false,
     "registerDomains": [],
     "sessionTtlSeconds": 604800,
+    "loginMaxFailures": 5,
+    "loginWindowSeconds": 900,
+    "loginLockSeconds": 900,
     "admin": { "email": "admin@example.com", "password": "请改成强密码" }
   },
 

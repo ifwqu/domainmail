@@ -43,6 +43,10 @@ export const DEFAULT_CONFIG = {
     trustProxy: true,
     allowSelfRegister: true,
     registerDomains: [],
+    // 登录失败限速：窗口内失败 N 次即锁定；0 = 不锁
+    loginMaxFailures: 5,
+    loginWindowSeconds: 900,
+    loginLockSeconds: 900,
     // 注册时是否需要邮箱验证码（需出站投递可用）
     requireEmailVerify: false,
     // 新用户默认配额 MB；0 = 无限

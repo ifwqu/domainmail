@@ -17,6 +17,10 @@ const MIME = {
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.ico': 'image/x-icon',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.woff2': 'font/woff2',
 };
 
@@ -120,9 +124,36 @@ export class WebServer {
     }
   }
 
+  // ---------- 安全响应头 ----------
+  // 说明：
+  //  - style-src 必须带 'unsafe-inline'，前端大量用 el.style.xxx 与内联 style 属性
+  //  - img-src 允许 https:，否则收到的邮件外链图片全裂（追踪像素也放行，属可接受取舍）
+  //  - frame-src 'self' 供邮件正文的 sandbox iframe 使用（srcdoc 继承父级 CSP）
+  securityHeaders(ctx) {
+    const csp = [
+      "default-src 'self'",
+      "script-src 'self'",
+      "style-src 'self' 'unsafe-inline'",
+      "img-src 'self' data: blob: https:",
+      "font-src 'self' data:",
+      "connect-src 'self'",
+      "frame-src 'self'",
+      "object-src 'none'",
+      "base-uri 'none'",
+      "form-action 'self'",
+      "frame-ancestors 'none'",
+    ].join('; ');
+    ctx.res.setHeader('Content-Security-Policy', csp);
+    ctx.res.setHeader('X-Content-Type-Options', 'nosniff');
+    ctx.res.setHeader('X-Frame-Options', 'DENY');
+    ctx.res.setHeader('Referrer-Policy', 'no-referrer');
+    ctx.res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(), camera=()');
+  }
+
   // ---------- 响应 ----------
   json(ctx, status, data) {
     const body = JSON.stringify(data);
+    this.securityHeaders(ctx);
     ctx.res.writeHead(status, {
       'Content-Type': 'application/json; charset=utf-8',
       'Content-Length': Buffer.byteLength(body),
@@ -149,6 +180,9 @@ export class WebServer {
     if (!ctx.session?.uid) throw new HttpError(401, '请先登录');
     const u = this.db.get('SELECT * FROM users WHERE id = ? AND active = 1', ctx.session.uid);
     if (!u) throw new HttpError(401, '账号不可用');
+    // 令牌版本校验：改密码后旧 cookie 立即失效
+    const tv = Number(u.token_version || 0);
+    if (Number(ctx.session.tv || 0) !== tv) throw new HttpError(401, '登录已失效，请重新登录');
     return u;
   }
 
@@ -170,6 +204,7 @@ export class WebServer {
     const st = fs.statSync(full);
     const etag = `"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}"`;
     const cacheControl = ext === '.html' ? 'no-cache' : 'no-cache, must-revalidate';
+    this.securityHeaders(ctx);
     // 条件请求：命中则 304
     if (ctx.req.headers['if-none-match'] === etag) {
       ctx.res.writeHead(304, { ETag: etag, 'Cache-Control': cacheControl });
@@ -229,6 +264,7 @@ export class WebServer {
         const index = path.join(PUBLIC_DIR, 'index.html');
         if (fs.existsSync(index)) {
           const body = fs.readFileSync(index);
+          this.securityHeaders(ctx);
           res.writeHead(200, { 'Content-Type': MIME['.html'], 'Content-Length': body.length });
           res.end(req.method === 'HEAD' ? undefined : body);
           return;

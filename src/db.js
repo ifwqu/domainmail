@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS users (
   is_admin      INTEGER NOT NULL DEFAULT 0,
   active        INTEGER NOT NULL DEFAULT 1,
   quota_mb      INTEGER NOT NULL DEFAULT 1024,
+  token_version INTEGER NOT NULL DEFAULT 0,
   last_login_at INTEGER,
   created_at    INTEGER NOT NULL
 );
@@ -163,6 +164,7 @@ export class DB {
       }
     };
     ensureColumn('aliases', 'owner_id', 'INTEGER');
+    ensureColumn('users', 'token_version', 'INTEGER NOT NULL DEFAULT 0');
   }
 
   prepare(sql) {

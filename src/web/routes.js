@@ -4,6 +4,7 @@ import { DomainError, isValidEmail, normalizeEmail } from '../account.js';
 import { HttpError, rawResponse } from './server.js';
 import { buildMime } from '../mime.js';
 import { SYSTEM_FOLDERS } from '../store.js';
+import { LoginGuard } from './ratelimit.js';
 
 export function registerRoutes(web, { cfg, db, store, dkim, account, outbox, tlsProvider, telegram }) {
   const adminPath = cfg.http.adminPath || '/admin';
@@ -18,11 +19,32 @@ export function registerRoutes(web, { cfg, db, store, dkim, account, outbox, tls
   };
 
   // ============ 认证 ============
+  // 登录失败限速：IP + 账号 双维度，5 次/15 分钟锁 15 分钟
+  const guard = new LoginGuard({
+    maxFailures: cfg.http.loginMaxFailures ?? 5,
+    windowMs: (cfg.http.loginWindowSeconds ?? 900) * 1000,
+    lockMs: (cfg.http.loginLockSeconds ?? 900) * 1000,
+  });
+  web.loginGuard = guard;
+
   web.post('/api/auth/login', wrap(async (ctx) => {
     const { email, password } = ctx.body || {};
     if (!email || !password) throw new HttpError(400, '请输入邮箱和密码');
-    const u = account.login(email, password, ctx.ip);
-    web.setSession(ctx, { uid: u.id });
+    const keys = [`ip:${ctx.ip}`, `acct:${String(email).toLowerCase().trim()}`];
+    const locked = guard.lockedFor(keys);
+    if (locked > 0) {
+      const mins = Math.ceil(locked / 60000);
+      throw new HttpError(429, `失败次数过多，请 ${mins} 分钟后再试`);
+    }
+    let u;
+    try {
+      u = account.login(email, password, ctx.ip);
+    } catch (e) {
+      guard.fail(keys);
+      throw e;
+    }
+    guard.succeed(keys);
+    web.setSession(ctx, { uid: u.id, tv: Number(u.token_version || 0) });
     return { ok: true, user: publicUser(u) };
   }));
 
@@ -39,7 +61,7 @@ export function registerRoutes(web, { cfg, db, store, dkim, account, outbox, tls
   web.post('/api/auth/register', wrap(async (ctx) => {
     const { email, password, displayName } = ctx.body || {};
     const u = account.register(email, password, displayName);
-    web.setSession(ctx, { uid: u.id });
+    web.setSession(ctx, { uid: u.id, tv: Number(u.token_version || 0) });
     return { ok: true, user: publicUser(u) };
   }));
 
@@ -53,7 +75,22 @@ export function registerRoutes(web, { cfg, db, store, dkim, account, outbox, tls
     const u = web.requireUser(ctx);
     const { oldPassword, newPassword } = ctx.body || {};
     account.changePassword(u.id, oldPassword, newPassword);
+    // 改密后旧令牌全部失效，给当前这台设备重新签发一份
+    const fresh = account.getUser(u.id);
+    web.setSession(ctx, { uid: fresh.id, tv: Number(fresh.token_version || 0) });
     return { ok: true };
+  }));
+
+  // 管理员手动解除登录锁定（服务重启也会清空内存计数）
+  web.post('/api/admin/login-unlock', wrap(async (ctx) => {
+    web.requireAdmin(ctx);
+    const { email, ip } = ctx.body || {};
+    const keys = [];
+    if (email) keys.push(`acct:${String(email).toLowerCase().trim()}`);
+    if (ip) keys.push(`ip:${String(ip).trim()}`);
+    if (keys.length) guard.clear(keys);
+    else guard.buckets.clear();
+    return { ok: true, cleared: keys.length || 'all' };
   }));
 
   // ============ 文件夹与邮件 ============
@@ -110,7 +147,8 @@ export function registerRoutes(web, { cfg, db, store, dkim, account, outbox, tls
     if (!msg) throw new HttpError(404, '邮件不存在');
     store.addFlags(u.id, msg.id, ['\\Seen']);
     const atts = store.attachmentsOf(msg.id).map((a) => ({
-      id: a.id, filename: a.filename, mime: a.mime, size: a.size, inline: !!a.is_inline,
+      id: a.id, filename: a.filename, mime: a.mime, size: a.size,
+      inline: !!a.is_inline, contentId: a.content_id || '',
     }));
     return {
       id: msg.id,
@@ -499,12 +537,11 @@ export function registerRoutes(web, { cfg, db, store, dkim, account, outbox, tls
 
   web.get('/api/admin/users', wrap(async (ctx) => {
     web.requireAdmin(ctx);
-    return {
-      users: account.listUsers({
-        domain: ctx.query.get('domain') || null,
-        q: ctx.query.get('q') || '',
-      }),
-    };
+    const list = account.listUsers({
+      domain: ctx.query.get('domain') || null,
+      q: ctx.query.get('q') || '',
+    });
+    return { users: list.map(publicUser) };
   }));
 
   web.post('/api/admin/users', wrap(async (ctx) => {

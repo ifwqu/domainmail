@@ -134,7 +134,11 @@ export class AccountService {
 
   setPassword(id, password) {
     if (!password || String(password).length < 6) throw new DomainError('密码至少 6 位');
-    this.db.run('UPDATE users SET password_hash = ? WHERE id = ?', hashPassword(password), id);
+    // token_version +1：让该账号此前签发的所有会话令牌立即失效
+    this.db.run(
+      'UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?',
+      hashPassword(password), id
+    );
     return true;
   }
 
