@@ -471,13 +471,15 @@ export function registerRoutes(web, { cfg, db, store, dkim, account, outbox, tls
   }));
 
   // ============ 切换邮箱：可切换的身份列表 ============
+  // 排序：主邮箱置顶 → 按域名（后缀）分组 → 组内按完整地址升序
   web.get('/api/mailboxes', wrap(async (ctx) => {
     const u = web.requireUser(ctx);
-    const list = [{ address: u.email, type: 'primary', label: u.display_name || '主邮箱' }];
+    const domainOf = (addr) => String(addr || '').split('@')[1] || '';
+    const list = [{ address: u.email, type: 'primary', label: u.display_name || '主邮箱', domain: domainOf(u.email) }];
 
     for (const a of account.listAliases(u.id)) {
       if (!a.active) continue;
-      list.push({ address: a.address, type: 'alias', label: a.address.split('@')[0] });
+      list.push({ address: a.address, type: 'alias', label: a.address.split('@')[0], domain: domainOf(a.address) });
     }
 
     // 每个身份未读数
@@ -486,7 +488,24 @@ export function registerRoutes(web, { cfg, db, store, dkim, account, outbox, tls
       m.total = store.countFolder(u.id, 'INBOX', m.address).total;
     }
 
-    return { mailboxes: list, current: ctx.query.get('current') || u.email };
+    const primary = list.filter((m) => m.type === 'primary');
+    const rest = list.filter((m) => m.type !== 'primary')
+      .sort((a, b) => a.domain.localeCompare(b.domain) || a.address.localeCompare(b.address));
+
+    // 分组视图：domain -> 地址数组，域名按字母序；主邮箱并入自己的后缀组并排首位
+    const groups = [];
+    for (const m of [...primary, ...rest]) {
+      let g = groups.find((x) => x.domain === m.domain);
+      if (!g) { g = { domain: m.domain, items: [] }; groups.push(g); }
+      g.items.push(m.address);
+    }
+    groups.sort((a, b) => a.domain.localeCompare(b.domain));
+
+    return {
+      mailboxes: [...primary, ...rest],
+      groups,
+      current: ctx.query.get('current') || u.email,
+    };
   }));
 
   // ============ 管理后台 ============

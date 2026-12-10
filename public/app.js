@@ -16,6 +16,7 @@ const state = {
   attachments: [],
   mailbox: null,
   mailboxes: [],
+  mailboxGroups: [], // [{domain, items:[address]}] 按后缀分组
   page: 1,
   pageSize: 30,
   refs: {},
@@ -409,6 +410,7 @@ async function renderMailboxSwitcher() {
   let data;
   try { data = await api('/api/mailboxes'); } catch { box.replaceChildren(); return; }
   state.mailboxes = data.mailboxes || [];
+  state.mailboxGroups = data.groups || [];
 
   const current = state.mailbox || state.user?.email || data.current;
   const cur = state.mailboxes.find((m) => m.address === current) || state.mailboxes[0] || { address: state.user?.email };
@@ -423,17 +425,34 @@ async function renderMailboxSwitcher() {
   );
 
   const menu = h('div', { class: 'mb-menu' });
+  const itemNode = (m) => h('div', {
+    class: `mb-item ${m.address === current ? 'on' : ''}`,
+    onClick: () => switchMailbox(m.address),
+  },
+    h('span', { class: 'mb-badge', text: m.type === 'primary' ? '主' : '别名' }),
+    addrNode(m.address),
+    m.unread > 0 ? h('span', { class: 'mb-unread', text: String(m.unread) }) : null,
+    copyBtn(() => m.address, { title: '复制', cls: 'mb-item-copy', size: 13 }),
+  );
+
   const renderMenu = () => {
+    const domainOfAddr = (m) => m.domain || String(m.address).split('@')[1] || '';
+    // 按后缀（域名）分组，域名按字母序，组内主邮箱置顶 + 地址升序
+    const groups = state.mailboxGroups?.length
+      ? state.mailboxGroups
+      : [...new Set(state.mailboxes.map(domainOfAddr))]
+        .sort((a, b) => a.localeCompare(b))
+        .map((d) => ({ domain: d, items: state.mailboxes.filter((m) => domainOfAddr(m) === d).map((m) => m.address) }));
+    const byAddr = new Map(state.mailboxes.map((m) => [m.address, m]));
+    const rank = (m) => (m.type === 'primary' ? 0 : 1);
+
     menu.replaceChildren(
-      ...state.mailboxes.map((m) => h('div', {
-        class: `mb-item ${m.address === current ? 'on' : ''}`,
-        onClick: () => switchMailbox(m.address),
-      },
-        h('span', { class: 'mb-badge', text: m.type === 'primary' ? '主' : '别名' }),
-        addrNode(m.address),
-        m.unread > 0 ? h('span', { class: 'mb-unread', text: String(m.unread) }) : null,
-        copyBtn(() => m.address, { title: '复制', cls: 'mb-item-copy', size: 13 }),
-      )),
+      ...groups.flatMap((g) => [
+        h('div', { class: 'mb-group', text: `@${g.domain}` }),
+        ...g.items.map((addr) => byAddr.get(addr)).filter(Boolean)
+          .sort((a, b) => rank(a) - rank(b) || a.address.localeCompare(b.address))
+          .map(itemNode),
+      ]),
       h('div', { class: 'mb-manage', onClick: () => { menu.classList.remove('open'); go('aliases'); } },
         state.mailboxes.length > 1 ? '管理邮箱地址 →' : '+ 新建邮箱地址'),
     );
@@ -1265,37 +1284,56 @@ async function renderAliasPage(toolbar, page) {
     } catch (e) { toast(e.message); }
   };
 
+  // 按后缀（域名）分组：域名按字母序，组内按地址升序，主邮箱并入自己的后缀组并排首位
+  const domainOf = (addr) => String(addr || '').split('@')[1] || '';
+  const groups = new Map();
+  for (const a of [...list].sort((x, y) => x.address.localeCompare(y.address))) {
+    const d = domainOf(a.address);
+    if (!groups.has(d)) groups.set(d, []);
+    groups.get(d).push(a);
+  }
+  const primaryDomain = domainOf(state.user?.email);
+  if (!groups.has(primaryDomain)) groups.set(primaryDomain, []);
+  const sortedDomains = [...groups.keys()].sort((a, b) => a.localeCompare(b));
+
+  const rowFor = (a) => h('div', { class: 'mailbox-row' },
+    h('span', { class: 'mailbox-row-icon', html: icon('mailbox', 18) }),
+    h('div', { class: 'main-col' },
+      h('div', { class: 'addr', text: a.address }),
+      h('div', { class: 'meta', text: a.createdAt ? new Date(a.createdAt).toLocaleDateString() : '别名' }),
+    ),
+    h('span', { class: 'pill gray', text: '别名' }),
+    h('button', {
+      class: 'icon-btn', type: 'button', title: '删除', html: icon('trash', 15),
+      onClick: async () => {
+        await api(`/api/aliases/${a.id}`, { method: 'DELETE' });
+        toast('已删除');
+        renderAliasPage(toolbar, page);
+        renderMailboxSwitcher();
+      },
+    }),
+  );
+
   page.replaceChildren(
     h('h2', { text: '我的邮箱' }),
-    h('p', { class: 'sub', text: '同一账号下可创建多个邮箱地址，共用收件箱' }),
+    h('p', { class: 'sub', text: '同一账号下可创建多个邮箱地址，共用收件箱；下方按邮箱后缀分组' }),
     h('div', { class: 'card' },
-      h('h3', {}, `共 ${list.length + 1} 个地址`),
+      h('h3', {}, `共 ${list.length + 1} 个地址 · ${sortedDomains.length} 个后缀`),
       h('div', { class: 'mailbox-list' },
-        h('div', { class: 'mailbox-row' },
-          h('span', { class: 'mailbox-row-icon', html: icon('mailbox', 18) }),
-          h('div', { class: 'main-col' },
-            h('div', { class: 'addr', text: state.user?.email || '' }),
-            h('div', { class: 'meta', text: '主邮箱' }),
-          ),
-          h('span', { class: 'pill', text: '主' }),
-        ),
-        ...list.map((a) => h('div', { class: 'mailbox-row' },
-          h('span', { class: 'mailbox-row-icon', html: icon('mailbox', 18) }),
-          h('div', { class: 'main-col' },
-            h('div', { class: 'addr', text: a.address }),
-            h('div', { class: 'meta', text: a.createdAt ? new Date(a.createdAt).toLocaleDateString() : '别名' }),
-          ),
-          h('span', { class: 'pill gray', text: '别名' }),
-          h('button', {
-            class: 'icon-btn', type: 'button', title: '删除', html: icon('trash', 15),
-            onClick: async () => {
-              await api(`/api/aliases/${a.id}`, { method: 'DELETE' });
-              toast('已删除');
-              renderAliasPage(toolbar, page);
-              renderMailboxSwitcher();
-            },
-          }),
-        )),
+        ...sortedDomains.flatMap((d) => [
+          h('div', { class: 'mailbox-group-title', text: `@${d}` }),
+          ...(d === primaryDomain
+            ? [h('div', { class: 'mailbox-row' },
+                h('span', { class: 'mailbox-row-icon', html: icon('mailbox', 18) }),
+                h('div', { class: 'main-col' },
+                  h('div', { class: 'addr', text: state.user?.email || '' }),
+                  h('div', { class: 'meta', text: '主邮箱' }),
+                ),
+                h('span', { class: 'pill', text: '主' }),
+              )]
+            : []),
+          ...groups.get(d).map(rowFor),
+        ]),
       ),
     ),
     h('div', { class: 'card' },
