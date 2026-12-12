@@ -198,6 +198,16 @@ export function registerRoutes(web, { cfg, db, store, dkim, account, outbox, tls
     });
   }));
 
+  // 一键全部标为已读：指定文件夹（可选按 mailbox）
+  web.post('/api/messages/mark-all-read', wrap(async (ctx) => {
+    const u = web.requireUser(ctx);
+    const folder = (ctx.body && ctx.body.folder) || ctx.query.get('folder') || 'INBOX';
+    const mailbox = (ctx.body && ctx.body.mailbox) || ctx.query.get('mailbox') || null;
+    if (mailbox) await resolveMailbox(db, account, u, mailbox);
+    const count = store.markAllRead(u.id, folder, mailbox);
+    return { ok: true, marked: count };
+  }));
+
   web.post('/api/messages/:id/flags', wrap(async (ctx) => {
     const u = web.requireUser(ctx);
     const { add = [], remove = [] } = ctx.body || {};

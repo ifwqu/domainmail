@@ -259,6 +259,20 @@ export class MailStore {
     return true;
   }
 
+  // 将某个文件夹（可选按 mailbox）里所有未读邮件标记为 \Seen，返回受影响条数
+  markAllRead(userId, folder, mailbox = null) {
+    const where = ['user_id = ?', 'folder = ?', "instr(flags, '\\Seen') = 0"];
+    const params = [userId, folder];
+    if (mailbox) { where.push('mailbox = ?'); params.push(mailbox); }
+    const rows = this.db.all('SELECT id, flags FROM messages WHERE ' + where.join(' AND '), ...params);
+    for (const r of rows) {
+      const set = new Set(String(r.flags || '').split(' ').filter(Boolean));
+      set.add('\\Seen');
+      this.db.run('UPDATE messages SET flags = ? WHERE id = ?', [...set].join(' '), r.id);
+    }
+    return rows.length;
+  }
+
   moveMessage(userId, id, folder) {
     const msg = this.getMessage(userId, id);
     if (!msg) return false;

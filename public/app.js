@@ -173,6 +173,7 @@ const ICONS = {
   download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>',
   close: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
+  checkDone: '<path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/>',
   copy: '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
   globe: '<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>',
   more: '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
@@ -637,6 +638,10 @@ function renderMailToolbar() {
       unread > 0 ? h('span', { class: 'badge-unread', text: `${unread} 封未读` }) : null,
     ),
     h('div', { class: 'toolbar-right' },
+      unread > 0 ? h('button', {
+        class: 'toolbar-btn', type: 'button', title: '把当前文件夹的未读全部标为已读',
+        onClick: () => markAllRead(),
+      }, h('span', { html: icon('checkDone', 14) }), h('span', { text: '全部已读' })) : null,
       h('button', { class: 'icon-btn', type: 'button', title: '刷新', html: icon('refresh', 16), onClick: () => loadMessages() }),
       h('button', {
         class: 'toolbar-btn', type: 'button',
@@ -664,6 +669,18 @@ function renderFilterBar() {
       onClick: () => { state.filter = c.key; state.page = 1; renderFilterBar(); renderFolders(); loadMessages(); },
     }, c.label)),
   );
+}
+
+// 一键把当前文件夹（含当前 mailbox）所有未读标为已读
+async function markAllRead() {
+  const folder = state.folder;
+  const body = { folder };
+  if (state.mailbox) body.mailbox = state.mailbox;
+  try {
+    const r = await api('/api/messages/mark-all-read', { method: 'POST', body });
+    toast(r.marked > 0 ? `已把 ${r.marked} 封标为已读` : '当前没有未读邮件');
+    await loadMessages();
+  } catch (e) { toast(e.message); }
 }
 
 // ---------- 列表 ----------
@@ -1318,6 +1335,14 @@ async function renderAliasPage(toolbar, page) {
     h('h2', { text: '我的邮箱' }),
     h('p', { class: 'sub', text: '同一账号下可创建多个邮箱地址，共用收件箱；下方按邮箱后缀分组' }),
     h('div', { class: 'card' },
+      h('h3', {}, '新建邮箱地址'),
+      h('div', { class: 'field-row' },
+        h('label', { text: '地址' }),
+        h('div', { class: 'grow', style: 'display:flex;gap:8px' }, input, dom,
+          h('button', { class: 'btn sm primary', type: 'button', onClick: add }, '创建')),
+      ),
+    ),
+    h('div', { class: 'card' },
       h('h3', {}, `共 ${list.length + 1} 个地址 · ${sortedDomains.length} 个后缀`),
       h('div', { class: 'mailbox-list' },
         ...sortedDomains.flatMap((d) => [
@@ -1334,14 +1359,6 @@ async function renderAliasPage(toolbar, page) {
             : []),
           ...groups.get(d).map(rowFor),
         ]),
-      ),
-    ),
-    h('div', { class: 'card' },
-      h('h3', {}, '新建邮箱地址'),
-      h('div', { class: 'field-row' },
-        h('label', { text: '地址' }),
-        h('div', { class: 'grow', style: 'display:flex;gap:8px' }, input, dom,
-          h('button', { class: 'btn sm primary', type: 'button', onClick: add }, '创建')),
       ),
     ),
   );
@@ -1750,6 +1767,51 @@ async function boot() {
   renderShell();
   await loadMessages();
   renderReader();
+  startAutoRefresh();
+}
+
+// ---------- 自动刷新（轮询 + 回到前台立即刷新）----------
+let _pollTimer = null;
+let _polling = false;
+
+async function _autoRefreshTick() {
+  if (_polling) return;
+  if (state.view !== 'mail') return;            // 只在邮件列表视图刷新
+  if (document.hidden) return;                  // 后台标签页不刷
+  if (state.compose) return;                     // 正在写信不打扰
+  if (state.search) return;                      // 搜索态不刷新，避免打断
+  _polling = true;
+  try {
+    const folder = state.folder;
+    const q = new URLSearchParams({ folder, limit: String(state.pageSize * state.page) });
+    if (state.filter === 'unread') q.set('unread', '1');
+    if (state.mailbox) q.set('mailbox', state.mailbox);
+    const r = await api('/api/messages?' + q);
+    const next = r.messages || [];
+    const prev = state.messages || [];
+    const changed = next.length !== prev.length
+      || next[0]?.id !== prev[0]?.id
+      || next.some((m, i) => prev[i] && (m.id !== prev[i].id || m.seen !== prev[i].seen));
+    if (changed) {
+      state.messages = next;
+      try { state.folders = (await api('/api/folders')).folders || []; } catch {}
+      renderFolders();
+      renderMailToolbar();
+      renderList();
+    }
+  } catch {}
+  _polling = false;
+}
+
+function startAutoRefresh() {
+  if (_pollTimer) clearInterval(_pollTimer);
+  _pollTimer = setInterval(_autoRefreshTick, 15000);   // 每 15 秒拉一次新邮件
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && state.view === 'mail') { loadMessages(); }
+  });
+  window.addEventListener('focus', () => {
+    if (state.view === 'mail') loadMessages();
+  });
 }
 
 // ---------- PWA：安装到主屏幕 ----------
