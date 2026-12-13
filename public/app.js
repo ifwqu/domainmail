@@ -170,6 +170,8 @@ const ICONS = {
   paperclip: '<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',
   star: '<path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z"/>',
   reply: '<path d="M20 18v-2a4 4 0 0 0-4-4H4"/><path d="m9 17-5-5 5-5"/>',
+  replyAll: '<path d="M17 18v-2a4 4 0 0 0-4-4H6"/><path d="m11 17-5-5 5-5"/><path d="m20 17-5-5 5-5"/>',
+  mail: '<rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/>',
   forward: '<path d="M4 18v-2a4 4 0 0 1 4-4h12"/><path d="m15 7 5 5-5 5"/>',
   download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>',
   close: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
@@ -211,12 +213,6 @@ const FOLDERS = [
   { key: 'Archive', label: '归档', icon: 'archive' },
   { key: 'Junk', label: '垃圾邮件', icon: 'alert' },
   { key: 'Trash', label: '回收站', icon: 'trash' },
-];
-
-const TAGS = [
-  { name: '工作', color: 'rgb(34,195,77)' },
-  { name: '订阅', color: 'rgb(195,99,34)' },
-  { name: '账单', color: 'rgb(34,195,69)' },
 ];
 
 function initial(name, addr) {
@@ -320,7 +316,6 @@ function renderShell() {
   );
 
   const folderList = h('ul', { class: 'folder-list' });
-  const tagList = h('ul', { class: 'folder-list' });
   const foot = h('div', { class: 'sidebar-foot' });
   const switcher = h('div', { class: 'mailbox-switcher', id: 'mailbox-switcher' });
 
@@ -328,20 +323,8 @@ function renderShell() {
     h('div', { class: 'folder-group' },
       h('div', { class: 'folder-group-head' },
         h('div', { class: 'folder-group-title', text: '邮件夹' }),
-        h('button', { class: 'icon-btn', type: 'button', title: '新建文件夹', html: icon('plus', 14) }),
       ),
       folderList,
-      h('div', { class: 'group-divider' }),
-    ),
-    h('div', { class: 'folder-group' },
-      h('div', { class: 'folder-group-head' },
-        h('div', { class: 'folder-group-title', text: '标签' }),
-        h('div', { style: 'display:flex;gap:2px' },
-          h('button', { class: 'icon-btn', type: 'button', html: icon('minus', 14) }),
-          h('button', { class: 'icon-btn', type: 'button', html: icon('plus', 14) }),
-        ),
-      ),
-      tagList,
     ),
   );
 
@@ -370,11 +353,10 @@ function renderShell() {
 
   app.append(h('div', { class: 'app' }, topbar, body, scrim));
 
-  state.refs = { ...state.refs, folderList, tagList, foot, toolbar, filterBar, listPane, readPane, content, topbar, search, sidebar, main };
+  state.refs = { ...state.refs, folderList, foot, toolbar, filterBar, listPane, readPane, content, topbar, search, sidebar, main };
 
   renderMailboxSwitcher();
   renderFolders();
-  renderTags();
   renderFoot();
   renderMobileBar();
   renderView();
@@ -552,17 +534,6 @@ function renderFolders() {
       ),
     );
   }));
-}
-
-function renderTags() {
-  const list = state.refs.tagList;
-  if (!list) return;
-  list.replaceChildren(...TAGS.map((t) => h('li', {},
-    h('button', { class: 'folder', type: 'button' },
-      h('span', { class: 'folder-dot', style: `background:${t.color}` }),
-      h('span', { class: 'name', text: t.name }),
-    ),
-  )));
 }
 
 // ---------- 侧栏底部 ----------
@@ -746,14 +717,21 @@ function updateBatchBtn() {
 async function batchDeleteMessages() {
   const ids = [...state.msgSel];
   if (!ids.length) return;
-  if (!confirm(`确定删除选中的 ${ids.length} 封邮件？此操作不可撤销。`)) return;
+  const inTrash = state.folder === 'Trash';
+  const prompt = inTrash
+    ? `回收站里的 ${ids.length} 封邮件将被彻底删除，无法恢复。继续？`
+    : `确定把选中的 ${ids.length} 封邮件移到回收站？`;
+  if (!confirm(prompt)) return;
   try {
-    const r = await api('/api/messages/batch-delete', { method: 'POST', body: { ids } });
+    const r = await api('/api/messages/batch-delete', { method: 'POST', body: { ids, hard: inTrash } });
     state.msgSel.clear();
     if (state.selected != null && ids.includes(state.selected)) {
       state.selected = null; state.selectedMsg = null;
     }
-    toast(r.deleted > 0 ? `已删除 ${r.deleted} 封邮件` : '未删除任何邮件');
+    const parts = [];
+    if (r.trashed) parts.push(`${r.trashed} 封移入回收站`);
+    if (r.deleted) parts.push(`${r.deleted} 封已彻底删除`);
+    toast(parts.length ? `已处理：${parts.join('，')}` : '未处理任何邮件');
     await loadMessages();
   } catch (e) { toast(e.message); }
 }
@@ -855,6 +833,32 @@ function renderList() {
             e.currentTarget.classList.toggle('on', on);
           },
         }),
+        h('div', { class: 'mi-actions' },
+          h('button', {
+            class: 'icon-btn sm', type: 'button', title: unread ? '标为已读' : '标为未读',
+            html: icon('mail', 14),
+            onClick: async (e) => {
+              e.stopPropagation();
+              await api(`/api/messages/${m.id}/flags`, {
+                method: 'POST',
+                body: unread ? { add: ['\\Seen'] } : { remove: ['\\Seen'] },
+              });
+              loadMessages();
+            },
+          }),
+          h('button', {
+            class: 'icon-btn sm', type: 'button', title: m.folder === 'Trash' ? '彻底删除' : '删除',
+            html: icon('trash', 14),
+            onClick: async (e) => {
+              e.stopPropagation();
+              const r = await api(`/api/messages/${m.id}`, { method: 'DELETE' });
+              toast(r.deleted ? '已彻底删除' : '已移到回收站');
+              state.msgSel.delete(m.id);
+              if (state.selected === m.id) { state.selected = null; state.selectedMsg = null; renderReader(); }
+              loadMessages();
+            },
+          }),
+        ),
       );
       scroll.append(row);
     }
@@ -880,6 +884,23 @@ function renderList() {
   );
 
   listPane.replaceChildren(scroll, foot);
+}
+
+// 计算"全部回复"的收件人：非本人、非本人别名的所有收件人 + 抄送
+function collectReplyCc(m) {
+  const me = new Set([state.user?.email?.toLowerCase()].filter(Boolean));
+  for (const mb of state.mailboxes || []) if (mb.address) me.add(mb.address.toLowerCase());
+  const all = [...String(m.to || '').split(','), ...String(m.cc || '').split(',')]
+    .map((s) => s.trim()).filter(Boolean);
+  const seen = new Set();
+  const out = [];
+  for (const a of all) {
+    const low = a.toLowerCase();
+    if (me.has(low) || seen.has(low)) continue;
+    seen.add(low);
+    out.push(a);
+  }
+  return out.join(', ');
 }
 
 // ---------- 阅读 ----------
@@ -935,16 +956,58 @@ function renderReader() {
     renderList();
   };
 
+  const isTrash = m.folder === 'Trash';
+  const isDraft = m.folder === 'Drafts';
+
+  // 移入某文件夹
+  const moveTo = async (folder) => {
+    await api(`/api/messages/${m.id}/move`, { method: 'POST', body: { folder } });
+    toast(folder === 'Trash' ? '已移入回收站' : folder === 'Archive' ? '已归档' : '已移动');
+    back();
+    loadMessages();
+    renderFolders();
+  };
+  // 标记未读并返回列表
+  const markUnread = async () => {
+    await api(`/api/messages/${m.id}/flags`, { method: 'POST', body: { add: [], remove: ['\\Seen'] } });
+    toast('已标为未读');
+    back();
+    loadMessages();
+  };
+
+  const touch = () => { try { if (navigator.vibrate) navigator.vibrate(0); } catch {} };
+
   const toolbar = h('div', { class: 'reader-toolbar' },
     h('div', { class: 'grp' },
       h('button', { class: 'icon-btn', type: 'button', title: '返回', html: icon('chevronLeft', 16), onClick: back }),
       h('div', { class: 'divider' }),
-      h('button', { class: 'icon-btn', type: 'button', title: '回复', html: icon('reply', 16), onClick: () => openCompose({ to: m.from, subject: `Re: ${m.subject || ''}` }) }),
-      h('button', { class: 'icon-btn', type: 'button', title: '转发', html: icon('forward', 16), onClick: () => openCompose({ subject: `Fwd: ${m.subject || ''}`, body: `\n\n---------- 转发邮件 ----------\n${m.text || ''}` }) }),
+      isDraft
+        ? h('button', { class: 'icon-btn', type: 'button', title: '继续编辑', html: icon('file', 16),
+            onClick: () => openCompose({ draftId: m.id, to: m.to, cc: m.cc, subject: m.subject, body: m.text || '' }) })
+        : h('button', { class: 'icon-btn', type: 'button', title: '回复', html: icon('reply', 16), onClick: () => openCompose({ to: m.from, subject: `Re: ${m.subject || ''}`, inReplyTo: m.messageId, references: m.messageId, quote: m }) }),
+      isDraft ? null : h('button', { class: 'icon-btn', type: 'button', title: '全部回复', html: icon('replyAll', 16), onClick: () => openCompose({ to: m.from, cc: collectReplyCc(m), subject: `Re: ${m.subject || ''}`, inReplyTo: m.messageId, references: m.messageId, quote: m }) }),
+      h('button', { class: 'icon-btn', type: 'button', title: '转发', html: icon('forward', 16), onClick: () => openCompose({ subject: `Fwd: ${m.subject || ''}`, body: `\n\n---------- 转发邮件 ----------\n发件人：${m.from || ''}\n主题：${m.subject || ''}\n\n${m.text || ''}` }) }),
     ),
     h('div', { class: 'grp' },
+      isTrash
+        ? null
+        : h('button', { class: 'icon-btn', type: 'button', title: '归档', html: icon('archive', 16), onClick: () => moveTo('Archive') }),
+      h('div', { class: 'move-menu-wrap' },
+        h('button', { class: 'icon-btn', type: 'button', title: '移动到', html: icon('folder', 16),
+          onClick: (e) => {
+            const wrap = e.currentTarget.parentElement;
+            let menu = wrap.querySelector('.move-menu');
+            if (menu) { menu.remove(); return; }
+            menu = h('div', { class: 'move-menu' },
+              ...[['INBOX', '收件箱'], ['Archive', '归档'], ['Junk', '垃圾邮件'], ['Trash', '回收站']]
+                .filter(([f]) => f !== m.folder)
+                .map(([f, label]) => h('button', { class: 'move-item', type: 'button', onClick: () => { menu.remove(); moveTo(f); } }, label)));
+            wrap.append(menu);
+          } }),
+      ),
+      h('button', { class: 'icon-btn', type: 'button', title: '标为未读', html: icon('mail', 16), onClick: markUnread }),
       h('button', {
-        class: 'icon-btn', type: 'button', title: '星标', html: icon('star', 16),
+        class: `icon-btn ${m.flagged ? 'active' : ''}`, type: 'button', title: '星标', html: icon('star', 16),
         onClick: async () => {
           const on = !m.flagged;
           await api(`/api/messages/${m.id}/flags`, {
@@ -956,13 +1019,11 @@ function renderReader() {
           loadMessages();
         },
       }),
-      h('button', {
-        class: 'icon-btn', type: 'button', title: '删除', html: icon('trash', 16),
-        onClick: async () => {
-          await api(`/api/messages/${m.id}`, { method: 'DELETE' });
-          back();
-        },
-      }),
+      isTrash
+        ? h('button', { class: 'icon-btn danger', type: 'button', title: '彻底删除', html: icon('trash', 16),
+            onClick: async () => { if (!confirm('彻底删除这封邮件？无法恢复。')) return; await api(`/api/messages/${m.id}`, { method: 'DELETE' }); toast('已彻底删除'); back(); loadMessages(); } })
+        : h('button', { class: 'icon-btn', type: 'button', title: '删除到回收站', html: icon('trash', 16),
+            onClick: () => moveTo('Trash') }),
     ),
   );
 
@@ -1036,14 +1097,19 @@ function renderReader() {
     ));
   }
 
-  const actions = h('div', { class: 'reader-actions' },
-    h('button', { class: 'btn', type: 'button', onClick: () => openCompose({ to: m.from, subject: `Re: ${m.subject || ''}` }) },
-      h('span', { html: icon('reply', 15) }), h('span', { text: '回复' })),
-    h('button', { class: 'btn', type: 'button', onClick: () => openCompose({ subject: `Fwd: ${m.subject || ''}`, body: `\n\n---------- 转发邮件 ----------\n${m.text || ''}` }) },
+  const actions = isTrash ? null : h('div', { class: 'reader-actions' },
+    isDraft
+      ? h('button', { class: 'btn dark', type: 'button', onClick: () => openCompose({ draftId: m.id, to: m.to, cc: m.cc, subject: m.subject, body: m.text || '' }) },
+          h('span', { html: icon('pen', 15) }), h('span', { text: '继续编辑' }))
+      : h('button', { class: 'btn', type: 'button', onClick: () => openCompose({ to: m.from, subject: `Re: ${m.subject || ''}`, inReplyTo: m.messageId, references: m.messageId, quote: m }) },
+          h('span', { html: icon('reply', 15) }), h('span', { text: '回复' })),
+    isDraft ? null : h('button', { class: 'btn', type: 'button', onClick: () => openCompose({ to: m.from, cc: collectReplyCc(m), subject: `Re: ${m.subject || ''}`, inReplyTo: m.messageId, references: m.messageId, quote: m }) },
+      h('span', { html: icon('replyAll', 15) }), h('span', { text: '全部回复' })),
+    h('button', { class: 'btn', type: 'button', onClick: () => openCompose({ subject: `Fwd: ${m.subject || ''}`, body: `\n\n---------- 转发邮件 ----------\n发件人：${m.from || ''}\n主题：${m.subject || ''}\n\n${m.text || ''}` }) },
       h('span', { html: icon('forward', 15) }), h('span', { text: '转发' })),
   );
 
-  readPane.replaceChildren(toolbar, h('div', { class: 'reader-scroll' }, heading, body), actions);
+  readPane.replaceChildren(...[toolbar, h('div', { class: 'reader-scroll' }, heading, body), actions].filter(Boolean));
 }
 
 
@@ -1128,17 +1194,30 @@ function openCompose(prefill = {}) {
   closeCompose();
   const senders = [state.user?.email, ...state.mailboxes.filter((m) => m.type === 'alias').map((m) => m.address)].filter(Boolean);
 
+  // 引用原文（回复时附加，可折叠）
+  let bodyInit = prefill.body || '';
+  if (prefill.quote) {
+    const q = prefill.quote;
+    const when = fmtFull(q.date || Date.now());
+    bodyInit = '\n\n' +
+      `在 ${when}，${q.fromName || q.from || ''} 写道：\n` +
+      String(q.text || '').split('\n').map((l) => '> ' + l).join('\n');
+  }
+
   const from = h('input', { type: 'text', value: prefill.from || state.mailbox || state.user?.email || '', list: 'sender-list' });
   const to = h('input', { type: 'text', value: prefill.to || '', placeholder: 'recipient@example.com' });
   const cc = h('input', { type: 'text', value: prefill.cc || '', placeholder: '抄送地址' });
   const subject = h('input', { type: 'text', value: prefill.subject || '', placeholder: '邮件主题' });
   const text = h('textarea', { class: 'compose-editor', placeholder: '写点什么…' });
-  text.value = prefill.body || '';
+  text.value = bodyInit;
 
-  const ccRow = h('div', { class: 'compose-row', style: 'display:none' },
+  const ccRow = h('div', { class: 'compose-row', style: prefill.cc ? 'display:flex' : 'display:none' },
     h('label', { text: '抄　送' }),
     h('div', { class: 'field' }, cc),
   );
+
+  let draftId = prefill.draftId || null;
+  const separate = h('input', { type: 'checkbox' });
 
   const attachRow = h('div', { class: 'compose-attach' });
   state.attachments = [];
@@ -1173,17 +1252,25 @@ function openCompose(prefill = {}) {
     const btn = box.querySelector('.compose-foot .btn.dark');
     if (btn) { btn.disabled = true; btn.textContent = '发送中…'; }
     try {
-      await api('/api/send', {
-        method: 'POST',
-        body: {
-          from: from.value.trim(),
-          to: toArr.join(','),
-          cc: cc.value,
-          subject: subject.value,
-          text: text.value,
-          attachments: state.attachments,
-        },
-      });
+      // 分别发送：每个收件人单独一封
+      const batches = separate.checked ? toArr : [toArr.join(',')];
+      for (const t of batches) {
+        await api('/api/send', {
+          method: 'POST',
+          body: {
+            from: from.value.trim(),
+            to: t,
+            cc: separate.checked ? '' : cc.value,
+            subject: subject.value,
+            text: text.value,
+            attachments: state.attachments,
+            inReplyTo: prefill.inReplyTo || '',
+            references: prefill.references || '',
+          },
+        });
+      }
+      // 发送成功后清掉原草稿
+      if (draftId) { try { await api(`/api/messages/${draftId}`, { method: 'DELETE' }); } catch {} }
       closeCompose();
       toast('已发送');
       loadMessages();
@@ -1191,6 +1278,18 @@ function openCompose(prefill = {}) {
       toast(e.message);
       if (btn) { btn.disabled = false; btn.textContent = '发送'; }
     }
+  };
+
+  const saveDraft = async () => {
+    try {
+      const payload = { from: from.value.trim(), to: to.value, cc: cc.value, subject: subject.value, text: text.value };
+      const r = await api('/api/drafts', { method: 'POST', body: payload });
+      if (draftId && r.id) { try { await api(`/api/messages/${draftId}`, { method: 'DELETE' }); } catch {} }
+      draftId = r.id || draftId;
+      toast('草稿已保存');
+      loadMessages();
+      closeCompose();
+    } catch (e) { toast(e.message); }
   };
 
   const mask = h('div', { class: 'compose-mask', onClick: closeCompose });
@@ -1210,7 +1309,7 @@ function openCompose(prefill = {}) {
         h('label', { text: '收件人' }),
         h('div', { class: 'field' }, to,
           h('button', { class: 'mini', type: 'button', onClick: () => { ccRow.style.display = 'flex'; } }, '抄送'),
-          h('label', { class: 'check' }, h('input', { type: 'checkbox' }), h('span', { text: '分别发送' })),
+          h('label', { class: 'check' }, separate, h('span', { text: '分别发送' })),
         ),
       ),
       ccRow,
@@ -1229,11 +1328,17 @@ function openCompose(prefill = {}) {
     attachRow,
     h('div', { class: 'compose-foot' },
       h('span', { class: 'left', text: `发件人：${from.value}` }),
+      h('button', { class: 'btn', type: 'button', onClick: saveDraft }, '存草稿'),
       h('button', { class: 'btn', type: 'button', onClick: closeCompose }, '取消'),
       h('button', { class: 'btn dark', type: 'button', onClick: doSend },
         h('span', { html: icon('send', 15) }), h('span', { text: '发送' })),
     ),
   );
+
+  from.addEventListener('input', () => {
+    const lbl = box.querySelector('.compose-foot .left');
+    if (lbl) lbl.textContent = `发件人：${from.value}`;
+  });
 
   state.composeMask = mask;
   state.compose = box;

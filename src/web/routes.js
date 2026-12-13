@@ -225,21 +225,39 @@ export function registerRoutes(web, { cfg, db, store, dkim, account, outbox, tls
 
   web.delete('/api/messages/:id', wrap(async (ctx) => {
     const u = web.requireUser(ctx);
-    store.deleteMessage(u.id, Number(ctx.params.id));
-    return { ok: true };
+    const id = Number(ctx.params.id);
+    const msg = store.getMessage(u.id, id);
+    if (!msg) throw new HttpError(404, '邮件不存在');
+    // 非回收站：软删进回收站；回收站内：彻底删除
+    if (msg.folder !== 'Trash') {
+      store.moveMessage(u.id, id, 'Trash');
+      return { ok: true, trashed: true };
+    }
+    store.deleteMessage(u.id, id);
+    return { ok: true, deleted: true };
   }));
 
   web.post('/api/messages/batch-delete', wrap(async (ctx) => {
     const u = web.requireUser(ctx);
     const ids = Array.isArray(ctx.body?.ids) ? ctx.body.ids : [];
+    const hard = !!ctx.body?.hard;
     let deleted = 0;
+    let trashed = 0;
     const skipped = [];
     for (const raw of ids) {
       const id = Number(raw);
-      if (!id || !store.deleteMessage(u.id, id)) { skipped.push(raw); continue; }
-      deleted++;
+      const msg = id ? store.getMessage(u.id, id) : null;
+      if (!msg) { skipped.push(raw); continue; }
+      // 硬删：来自回收站或显式 hard；否则软删进回收站
+      if (hard || msg.folder === 'Trash') {
+        store.deleteMessage(u.id, id);
+        deleted++;
+      } else {
+        store.moveMessage(u.id, id, 'Trash');
+        trashed++;
+      }
     }
-    return { ok: true, deleted, skipped };
+    return { ok: true, deleted, trashed, skipped };
   }));
 
   web.post('/api/folders/:folder/empty', wrap(async (ctx) => {
@@ -323,6 +341,22 @@ export function registerRoutes(web, { cfg, db, store, dkim, account, outbox, tls
 
     db.run('INSERT INTO audit(at, actor, action, detail) VALUES(?,?,?,?)', Date.now(), u.email, 'send', `${subject} -> ${allRcpt.join(',')}`);
     return { ok: true, messageId, local, queued };
+  }));
+
+  // ============ 草稿 ============
+  web.post('/api/drafts', wrap(async (ctx) => {
+    const u = web.requireUser(ctx);
+    const { to = '', cc = '', subject = '', text = '', html = '', from = '' } = ctx.body || {};
+    const senderAddr = normalizeEmail(from || u.email);
+    const { raw } = buildMime({
+      from: { name: u.display_name || '', address: senderAddr },
+      to: to ? String(to).split(/[,;\s]+/).filter(Boolean).map((a) => ({ name: '', address: normalizeEmail(a) })) : [],
+      cc: cc ? String(cc).split(/[,;\s]+/).filter(Boolean).map((a) => ({ name: '', address: normalizeEmail(a) })) : [],
+      subject, text, html,
+      date: new Date(),
+    });
+    const saved = store.deliver({ raw, to: [], folder: 'Drafts', userId: u.id, mailboxEmail: senderAddr, flags: ['\Seen', '\Draft'] });
+    return { ok: true, id: saved[0]?.messageId || null };
   }));
 
   // ============ 个人设置 ============
