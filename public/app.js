@@ -1321,23 +1321,58 @@ async function renderAliasPage(toolbar, page) {
   if (!groups.has(primaryDomain)) groups.set(primaryDomain, []);
   const sortedDomains = [...groups.keys()].sort((a, b) => a.localeCompare(b));
 
-  const rowFor = (a) => h('div', { class: 'mailbox-row' },
-    h('span', { class: 'mailbox-row-icon', html: icon('mailbox', 18) }),
-    h('div', { class: 'main-col' },
-      h('div', { class: 'addr', text: a.address }),
-      h('div', { class: 'meta', text: a.createdAt ? new Date(a.createdAt).toLocaleDateString() : '别名' }),
-    ),
-    h('span', { class: 'pill gray', text: '别名' }),
-    h('button', {
-      class: 'icon-btn', type: 'button', title: '删除', html: icon('trash', 15),
-      onClick: async () => {
-        await api(`/api/aliases/${a.id}`, { method: 'DELETE' });
-        toast('已删除');
-        renderAliasPage(toolbar, page);
-        renderMailboxSwitcher();
-      },
-    }),
-  );
+  const selected = new Set();
+  const allChecks = [];
+  const selAllEl = h('input', { type: 'checkbox', title: '全选' });
+  const batchBtn = h('button', { class: 'btn sm', type: 'button', disabled: true, style: 'margin-left:8px' }, '批量删除');
+  const syncBatch = () => {
+    batchBtn.disabled = selected.size === 0;
+    batchBtn.textContent = selected.size ? `批量删除(${selected.size})` : '批量删除';
+    selAllEl.checked = allChecks.length > 0 && selected.size === allChecks.length;
+    selAllEl.indeterminate = selected.size > 0 && selected.size < allChecks.length;
+  };
+  selAllEl.addEventListener('change', () => {
+    selected.clear();
+    allChecks.forEach((c) => { c.checked = selAllEl.checked; if (selAllEl.checked) selected.add(Number(c.dataset.aid)); });
+    syncBatch();
+  });
+  batchBtn.addEventListener('click', async () => {
+    const ids = [...selected];
+    if (!ids.length) return;
+    if (!confirm(`确定删除选中的 ${ids.length} 个邮箱地址？删除后无法恢复。`)) return;
+    batchBtn.disabled = true;
+    try {
+      const r = await api('/api/aliases/batch-delete', { method: 'POST', body: { ids } });
+      const sk = (r.skipped || []).length;
+      toast(`已删除 ${r.deleted} 个地址` + (sk ? `，${sk} 个跳过` : ''));
+      renderAliasPage(toolbar, page);
+      renderMailboxSwitcher();
+    } catch (e) { toast(e.message); batchBtn.disabled = false; }
+  });
+
+  const rowFor = (a) => {
+    const cb = h('input', { type: 'checkbox', 'data-aid': String(a.id), title: '选择 ' + a.address, style: 'margin-right:10px' });
+    allChecks.push(cb);
+    cb.addEventListener('change', () => { if (cb.checked) selected.add(Number(a.id)); else selected.delete(Number(a.id)); syncBatch(); });
+    return h('div', { class: 'mailbox-row' },
+      cb,
+      h('span', { class: 'mailbox-row-icon', html: icon('mailbox', 18) }),
+      h('div', { class: 'main-col' },
+        h('div', { class: 'addr', text: a.address }),
+        h('div', { class: 'meta', text: a.createdAt ? new Date(a.createdAt).toLocaleDateString() : '别名' }),
+      ),
+      h('span', { class: 'pill gray', text: '别名' }),
+      h('button', {
+        class: 'icon-btn', type: 'button', title: '删除', html: icon('trash', 15),
+        onClick: async () => {
+          await api(`/api/aliases/${a.id}`, { method: 'DELETE' });
+          toast('已删除');
+          renderAliasPage(toolbar, page);
+          renderMailboxSwitcher();
+        },
+      }),
+    );
+  };
 
   page.replaceChildren(
     h('h2', { text: '我的邮箱' }),
@@ -1351,7 +1386,13 @@ async function renderAliasPage(toolbar, page) {
       ),
     ),
     h('div', { class: 'card' },
-      h('h3', {}, `共 ${list.length + 1} 个地址 · ${sortedDomains.length} 个后缀`),
+      h('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px' },
+        h('h3', { style: 'margin:0' }, `共 ${list.length + 1} 个地址 · ${sortedDomains.length} 个后缀`),
+        h('div', { style: 'display:flex;align-items:center' },
+          h('label', { style: 'display:flex;align-items:center;gap:6px;font-size:13px;color:#666;cursor:pointer' }, selAllEl, h('span', { text: '全选' })),
+          batchBtn,
+        ),
+      ),
       h('div', { class: 'mailbox-list' },
         ...sortedDomains.flatMap((d) => [
           h('div', { class: 'mailbox-group-title', text: `@${d}` }),

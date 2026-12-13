@@ -464,6 +464,23 @@ export function registerRoutes(web, { cfg, db, store, dkim, account, outbox, tls
     return { ok: true };
   }));
 
+  // 批量删除别名（我的邮箱地址）：{ ids: [1,2,3] }
+  web.post('/api/aliases/batch-delete', wrap(async (ctx) => {
+    const u = web.requireUser(ctx);
+    const ids = Array.isArray(ctx.body?.ids) ? ctx.body.ids.map(Number).filter((n) => Number.isInteger(n) && n > 0) : [];
+    if (!ids.length) throw new HttpError(400, '请至少选择一个地址');
+    let deleted = 0;
+    const skipped = [];
+    for (const id of ids) {
+      const row = db.get('SELECT * FROM aliases WHERE id = ?', id);
+      if (!row) { skipped.push({ id, reason: '别名不存在' }); continue; }
+      if (!u.is_admin && row.owner_id !== u.id) { skipped.push({ id, reason: '无权删除' }); continue; }
+      try { account.deleteAlias(row.id); deleted++; }
+      catch (e) { skipped.push({ id, reason: e.message || '删除失败' }); }
+    }
+    return { ok: true, deleted, skipped };
+  }));
+
   web.put('/api/aliases/:id', wrap(async (ctx) => {
     const u = web.requireUser(ctx);
     const row = db.get('SELECT * FROM aliases WHERE id = ?', Number(ctx.params.id));
