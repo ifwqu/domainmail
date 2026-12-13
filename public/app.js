@@ -279,10 +279,18 @@ function renderShell() {
   const app = document.getElementById('app');
   app.replaceChildren();
 
+  let _searchTimer = null;
+  const runSearch = (val) => { state.search = val.trim(); state.page = 1; loadMessages(); };
   const search = h('input', {
-    type: 'search', placeholder: '搜索邮件…', value: state.search,
+    type: 'search', placeholder: '搜索邮件…（回车或输入即搜）', value: state.search,
+    onInput: (e) => {
+      const v = e.target.value;
+      clearTimeout(_searchTimer);
+      _searchTimer = setTimeout(() => runSearch(v), 400);
+    },
     onKeydown: (e) => {
-      if (e.key === 'Enter') { state.search = search.value; state.page = 1; loadMessages(); }
+      if (e.key === 'Enter') { clearTimeout(_searchTimer); runSearch(search.value); }
+      if (e.key === 'Escape') { search.value = ''; clearTimeout(_searchTimer); runSearch(''); }
     },
   });
 
@@ -1556,7 +1564,41 @@ async function renderAdmin(toolbar, page) {
 
     const refresh = async () => { await renderAdmin(toolbar, page); };
 
-    const rows = (u.users || []).map((x) => h('tr', {},
+    const selected = new Set();
+    const rowChecks = [];
+    const selAll = h('input', { type: 'checkbox', title: '全选' });
+    const batchBtn = h('button', { class: 'btn sm', type: 'button', disabled: true }, '批量删除');
+    const updateBatch = () => {
+      batchBtn.disabled = selected.size === 0;
+      batchBtn.textContent = selected.size ? `批量删除(${selected.size})` : '批量删除';
+      selAll.checked = rowChecks.length > 0 && selected.size === rowChecks.length;
+      selAll.indeterminate = selected.size > 0 && selected.size < rowChecks.length;
+    };
+    selAll.addEventListener('change', () => {
+      selected.clear();
+      rowChecks.forEach((c) => { c.checked = selAll.checked; if (selAll.checked) selected.add(Number(c.dataset.uid)); });
+      updateBatch();
+    });
+    batchBtn.addEventListener('click', async () => {
+      const ids = [...selected];
+      if (!ids.length) return;
+      if (!confirm(`确定删除选中的 ${ids.length} 个账号？其名下邮件会一并删除，不可恢复。`)) return;
+      batchBtn.disabled = true;
+      try {
+        const r = await api('/api/admin/users/batch-delete', { method: 'POST', body: { ids } });
+        const sk = (r.skipped || []).length;
+        toast(`已删除 ${r.deleted} 个账号` + (sk ? `，${sk} 个跳过` : ''));
+        await refresh();
+      } catch (e) { toast(e.message); batchBtn.disabled = false; }
+    });
+
+    const rows = (u.users || []).map((x) => {
+      const cb = h('input', { type: 'checkbox', 'data-uid': String(x.id), title: x.email });
+      rowChecks.push(cb);
+      cb.addEventListener('change', () => { if (cb.checked) selected.add(Number(x.id)); else selected.delete(Number(x.id)); updateBatch(); });
+      if (x.isAdmin) cb.disabled = true;
+      return h('tr', {},
+      h('td', {}, cb),
       h('td', { class: 'mono', text: x.email }),
       h('td', { text: x.displayName || '' }),
       h('td', {}, h('span', { class: `pill ${x.isAdmin ? '' : 'gray'}`, text: x.isAdmin ? '管理员' : '用户' })),
@@ -1586,7 +1628,8 @@ async function renderAdmin(toolbar, page) {
           },
         }),
       ),
-    ));
+    );
+    });
 
     const localInput = h('input', { class: 'input', placeholder: '例如 postmaster' });
     const domSel = h('select', { class: 'input', style: 'max-width:220px' },
@@ -1657,9 +1700,13 @@ async function renderAdmin(toolbar, page) {
         ),
       ),
       h('div', { class: 'card' },
-        h('h3', {}, '账号列表'),
+        h('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px' },
+          h('h3', { style: 'margin:0' }, `账号列表（${(u.users || []).length}）`),
+          batchBtn,
+        ),
         h('table', { class: 'tbl' },
           h('thead', {}, h('tr', {},
+            h('th', { style: 'width:36px' }, selAll),
             h('th', { text: '邮箱' }), h('th', { text: '显示名' }), h('th', { text: '角色' }),
             h('th', { text: '配额' }), h('th', { text: '创建' }), h('th', { text: '操作' }))),
           h('tbody', {}, ...rows),

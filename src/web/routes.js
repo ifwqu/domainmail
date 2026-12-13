@@ -598,6 +598,24 @@ export function registerRoutes(web, { cfg, db, store, dkim, account, outbox, tls
     return { ok: true };
   }));
 
+  // 批量删除账号：{ ids: [1,2,3] }
+  web.post('/api/admin/users/batch-delete', wrap(async (ctx) => {
+    web.requireAdmin(ctx);
+    const me = web.requireUser(ctx);
+    const ids = Array.isArray(ctx.body?.ids) ? ctx.body.ids.map(Number).filter((n) => Number.isInteger(n) && n > 0) : [];
+    if (!ids.length) throw new HttpError(400, '请至少选择一个账号');
+    let deleted = 0;
+    const skipped = [];
+    for (const id of ids) {
+      if (id === me.id) { skipped.push({ id, reason: '不能删除当前登录账号' }); continue; }
+      const target = account.getUser(id);
+      if (!target) { skipped.push({ id, reason: '账号不存在' }); continue; }
+      try { account.deleteUser(id); deleted++; }
+      catch (e) { skipped.push({ id, reason: e.message || '删除失败' }); }
+    }
+    return { ok: true, deleted, skipped };
+  }));
+
   web.get('/api/admin/aliases', wrap(async (ctx) => {
     web.requireAdmin(ctx);
     return { aliases: account.listAliases() };
