@@ -229,6 +229,19 @@ export function registerRoutes(web, { cfg, db, store, dkim, account, outbox, tls
     return { ok: true };
   }));
 
+  web.post('/api/messages/batch-delete', wrap(async (ctx) => {
+    const u = web.requireUser(ctx);
+    const ids = Array.isArray(ctx.body?.ids) ? ctx.body.ids : [];
+    let deleted = 0;
+    const skipped = [];
+    for (const raw of ids) {
+      const id = Number(raw);
+      if (!id || !store.deleteMessage(u.id, id)) { skipped.push(raw); continue; }
+      deleted++;
+    }
+    return { ok: true, deleted, skipped };
+  }));
+
   web.post('/api/folders/:folder/empty', wrap(async (ctx) => {
     const u = web.requireUser(ctx);
     const n = store.emptyFolder(u.id, ctx.params.folder);

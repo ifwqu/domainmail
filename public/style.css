@@ -1739,8 +1739,9 @@ textarea.input { height: auto; padding: 10px 12px; line-height: 1.6; resize: ver
     -webkit-overflow-scrolling: touch;
   }
   .filter-bar::-webkit-scrollbar { display: none; }
-  .filter-check { display: none; }
+  .filter-check { padding-right: 8px; margin-right: 0; flex-shrink: 0; }
   .chip { height: 32px; padding: 0 14px; font-size: 13px; flex-shrink: 0; }
+  .filter-bar .btn.sm { flex-shrink: 0; }
 
   /* ---------- 列表 ---------- */
   .list-pane { flex: 1 1 0; }

@@ -22,6 +22,7 @@ const state = {
   refs: {},
   pendingDns: null,
   showRemoteImages: false, // 邮件外链图片默认拦截，避免追踪像素
+  msgSel: new Set(), // 列表页勾选的邮件 id
 };
 
 // ---------- API ----------
@@ -670,13 +671,91 @@ function renderFilterBar() {
     { key: 'flagged', label: '星标邮件' },
     { key: 'attach', label: '有附件' },
   ];
+  const initIds = domListIds();
+  const allChecked = initIds.length > 0 && initIds.every((id) => state.msgSel.has(id));
+  const someChecked = initIds.some((id) => state.msgSel.has(id));
+  const selAll = h('input', {
+    type: 'checkbox', title: '全选本页',
+    checked: allChecked,
+  });
+  selAll.indeterminate = someChecked && !allChecked;
+  selAll.addEventListener('change', (e) => {
+    e.stopPropagation();
+    // 运行时重新读当前 DOM 里的行 id（渲染时机不同，不能用闭包里的缓存值）
+    const ids = domListIds();
+    if (e.target.checked) {
+      for (const id of ids) state.msgSel.add(id);
+    } else {
+      for (const id of ids) state.msgSel.delete(id);
+    }
+    // 只刷新列表里各行的勾选状态与底部按钮，不重建全选框本身，避免点击态被重置
+    for (const row of document.querySelectorAll('.mail-item')) {
+      const chk = row.querySelector('.mi-check');
+      if (!chk) continue;
+      chk.checked = state.msgSel.has(Number(row.dataset.id));
+    }
+    updateBatchBtn();
+  });
+  const selCount = state.msgSel.size;
+  const batchDel = h('button', {
+    class: 'btn sm', type: 'button', title: '删除所选邮件',
+    disabled: selCount === 0,
+    style: 'margin-left:6px',
+    onClick: () => batchDeleteMessages(),
+  }, selCount ? `删除所选(${selCount})` : '删除所选');
+  state.refs.batchDelBtn = batchDel;
+
   filterBar.replaceChildren(
-    h('div', { class: 'filter-check' }, h('input', { type: 'checkbox', title: '全选' })),
+    h('div', { class: 'filter-check' }, selAll),
     ...chips.map((c) => h('button', {
       class: `chip ${state.filter === c.key ? 'on' : ''}`, type: 'button',
       onClick: () => { state.filter = c.key; state.page = 1; renderFilterBar(); renderFolders(); loadMessages(); },
     }, c.label)),
+    batchDel,
   );
+}
+
+// 直接从 DOM 读取当前列表里所有行的邮件 id（避免与 state.messages 不同步）
+function domListIds() {
+  return [...document.querySelectorAll('.mail-item')]
+    .map((r) => Number(r.dataset.id))
+    .filter((n) => Number.isFinite(n));
+}
+
+// 当前页要渲染的邮件（与 renderList 的分页一致）
+function currentPageRows() {
+  const start = (state.page - 1) * state.pageSize;
+  return state.messages.slice(start, start + state.pageSize);
+}
+
+// 刷新"删除所选"按钮文案与可用态（不重建 DOM）
+function updateBatchBtn() {
+  const btn = state.refs.batchDelBtn;
+  if (!btn) return;
+  const n = state.msgSel.size;
+  btn.textContent = n ? `删除所选(${n})` : '删除所选';
+  btn.disabled = n === 0;
+  // 同步全选框的三态
+  const domIds = domListIds();
+  const allChecked = domIds.length > 0 && domIds.every((id) => state.msgSel.has(id));
+  const someChecked = domIds.some((id) => state.msgSel.has(id));
+  const cb = state.refs.filterBar?.querySelector('.filter-check input[type=checkbox]');
+  if (cb) { cb.checked = allChecked; cb.indeterminate = someChecked && !allChecked; }
+}
+
+async function batchDeleteMessages() {
+  const ids = [...state.msgSel];
+  if (!ids.length) return;
+  if (!confirm(`确定删除选中的 ${ids.length} 封邮件？此操作不可撤销。`)) return;
+  try {
+    const r = await api('/api/messages/batch-delete', { method: 'POST', body: { ids } });
+    state.msgSel.clear();
+    if (state.selected != null && ids.includes(state.selected)) {
+      state.selected = null; state.selectedMsg = null;
+    }
+    toast(r.deleted > 0 ? `已删除 ${r.deleted} 封邮件` : '未删除任何邮件');
+    await loadMessages();
+  } catch (e) { toast(e.message); }
 }
 
 // 一键把当前文件夹（含当前 mailbox）所有未读标为已读
@@ -703,6 +782,11 @@ async function loadMessages() {
     state.messages = r.messages || [];
   } catch {
     state.messages = [];
+  }
+  // 只保留仍在当前列表里的勾选，避免切换文件夹后残留不可见的选中项
+  if (state.msgSel.size) {
+    const visible = new Set(state.messages.map((m) => m.id));
+    for (const id of [...state.msgSel]) if (!visible.has(id)) state.msgSel.delete(id);
   }
   try {
     const f = await api('/api/folders');
@@ -733,9 +817,18 @@ function renderList() {
       const unread = !m.seen;
       const row = h('div', {
         class: `mail-item ${state.selected === m.id ? 'on' : ''}`,
+        'data-id': String(m.id),
         onClick: () => openMessage(m.id),
       },
-        h('input', { class: 'mi-check', type: 'checkbox', onClick: (e) => e.stopPropagation() }),
+        h('input', {
+          class: 'mi-check', type: 'checkbox',
+          checked: state.msgSel.has(m.id),
+          onClick: (e) => e.stopPropagation(),
+          onChange: (e) => {
+            if (e.target.checked) state.msgSel.add(m.id); else state.msgSel.delete(m.id);
+            updateBatchBtn();
+          },
+        }),
         h('span', { class: 'mi-avatar', text: initial(counterpartName(m), counterpartAddr(m)) }),
         h('div', { class: 'mi-copy' },
           h('div', { class: 'mi-top' },
