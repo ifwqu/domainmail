@@ -215,6 +215,14 @@ const FOLDERS = [
   { key: 'Trash', label: '回收站', icon: 'trash' },
 ];
 
+// 生成随机邮箱前缀：8 位小写字母+数字，与后端 randomLocalPart 规则一致
+function randomPrefix(len = 8) {
+  const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  let out = '';
+  for (let i = 0; i < len; i++) out += chars[Math.floor(Math.random() * chars.length)];
+  return out;
+}
+
 function initial(name, addr) {
   const src = (name || addr || '?').trim();
   return src.charAt(0).toUpperCase();
@@ -1495,6 +1503,34 @@ async function renderAliasPage(toolbar, page) {
   const dom = h('select', { class: 'input', style: 'max-width:180px' },
     ...domains.map((d) => h('option', { value: d }, d)));
 
+  // 生成随机前缀：8 位小写字母+数字，避开已占用
+  const genRandomPrefix = () => {
+    const taken = new Set([state.user?.email || '', ...list.map((a) => a.address), ...(state.mailboxes || []).map((m) => m.address)].map((s) => String(s).toLowerCase()));
+    for (let attempt = 0; attempt < 50; attempt++) {
+      const out = randomPrefix();
+      if (!taken.has((out + '@' + dom.value).toLowerCase())) return out;
+    }
+    return randomPrefix(10);
+  };
+  const randomBtn = h('button', {
+    class: 'btn sm', type: 'button', title: '生成随机前缀', text: '随机',
+    onClick: () => { input.value = genRandomPrefix(); input.focus(); },
+  });
+  const countInput = h('input', { class: 'input', type: 'number', min: '1', max: '50', value: '5', style: 'width:70px' });
+  const batchRandomBtn = h('button', {
+    class: 'btn sm', type: 'button', title: '批量生成随机地址', text: '批量随机',
+    onClick: async () => {
+      const n = Math.min(50, Math.max(1, Number(countInput.value) || 1));
+      batchRandomBtn.disabled = true;
+      try {
+        const r = await api('/api/aliases/batch', { method: 'POST', body: { count: n, domain: dom.value } });
+        toast('已随机创建 ' + (r.count ?? 0) + ' 个地址' + ((r.errors || []).length ? '，' + r.errors.length + ' 个失败' : ''));
+        renderAliasPage(toolbar, page);
+        renderMailboxSwitcher();
+      } catch (e) { toast(e.message); batchRandomBtn.disabled = false; }
+    },
+  });
+
   const add = async () => {
     const prefix = input.value.trim();
     if (!prefix) return toast('请输入前缀');
@@ -1579,8 +1615,14 @@ async function renderAliasPage(toolbar, page) {
       h('h3', {}, '新建邮箱地址'),
       h('div', { class: 'field-row' },
         h('label', { text: '地址' }),
-        h('div', { class: 'grow', style: 'display:flex;gap:8px' }, input, dom,
+        h('div', { class: 'grow', style: 'display:flex;gap:8px;flex-wrap:wrap' }, input, dom, randomBtn,
           h('button', { class: 'btn sm primary', type: 'button', onClick: add }, '创建')),
+      ),
+      h('div', { class: 'field-row', style: 'margin-top:10px' },
+        h('label', { text: '批量随机' }),
+        h('div', { class: 'grow', style: 'display:flex;gap:8px;align-items:center' },
+          h('span', { class: 'hint', text: '数量' }), countInput, batchRandomBtn,
+          h('span', { class: 'hint', text: '一次生成多个随机前缀地址，直接生效' })),
       ),
     ),
     h('div', { class: 'card' },
@@ -1915,7 +1957,9 @@ async function renderAdmin(toolbar, page) {
         h('p', { class: 'hint', text: '邮箱地址 = 用户名 + @域名；域名需先在「域名」页添加' }),
         h('div', { class: 'field-row' },
           h('label', { text: '用户名' }),
-          h('div', { class: 'grow', style: 'display:flex;gap:8px' }, localInput, domSel),
+          h('div', { class: 'grow', style: 'display:flex;gap:8px;flex-wrap:wrap' }, localInput, domSel,
+            h('button', { class: 'btn sm', type: 'button', title: '生成随机用户名', text: '随机',
+              onClick: () => { localInput.value = randomPrefix(); localInput.focus(); } })),
         ),
         h('div', { class: 'field-row' },
           h('label', { text: '密码' }),
